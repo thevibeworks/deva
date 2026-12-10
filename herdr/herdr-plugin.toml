@@ -1,0 +1,69 @@
+# deva for herdr. Install from GitHub, never link from a directory a
+# container can write: herdr runs these commands on the host.
+#
+#   herdr plugin install thevibeworks/deva/herdr
+#
+# herdr runs argv directly with no shell, so $HERDR_PLUGIN_ROOT is expanded
+# by an explicit sh -c, and the script runs under sh so a lost exec bit
+# cannot break it.
+id = "deva.herdr"
+name = "deva"
+version = "0.1.0"
+min_herdr_version = "0.9.0"
+description = "Keep a big herdr fleet in order, and let deva containers read it"
+platforms = ["linux", "macos"]
+
+# The sleeps: a new pane reports the server's own directory until herdr
+# first reads its real one, about half a second in (measured on 0.9.5),
+# and no event says when that happens.
+[[startup]]
+command = ["sh", "-c", "sleep 2; exec sh \"$HERDR_PLUGIN_ROOT/deva-herdr\" sync -q"]
+
+# herdr forgets the agent view when the server exits.
+[[startup]]
+command = ["sh", "-c", "exec sh \"$HERDR_PLUGIN_ROOT/deva-herdr\" agents -q"]
+
+[[events]]
+on = "workspace.created"
+command = ["sh", "-c", "sleep 2; exec sh \"$HERDR_PLUGIN_ROOT/deva-herdr\" sync -q"]
+
+# An agent starting or changing state is what tells where a workspace
+# works, and what a reader of the fleet wants to know. Bursts collapse
+# into one or two runs.
+[[events]]
+on = "pane.agent_detected"
+command = ["sh", "-c", "exec sh \"$HERDR_PLUGIN_ROOT/deva-herdr\" sync -q"]
+
+[[events]]
+on = "pane.agent_status_changed"
+command = ["sh", "-c", "exec sh \"$HERDR_PLUGIN_ROOT/deva-herdr\" sync -q"]
+
+[[events]]
+on = "pane.closed"
+command = ["sh", "-c", "exec sh \"$HERDR_PLUGIN_ROOT/deva-herdr\" sync -q"]
+
+# Names only: a bare cd shows up nowhere else. Never the order, so the
+# sidebar holds still while you walk it.
+[[events]]
+on = "workspace.focused"
+command = ["sh", "-c", "exec sh \"$HERDR_PLUGIN_ROOT/deva-herdr\" names -q"]
+
+[[events]]
+on = "workspace.closed"
+command = ["sh", "-c", "exec sh \"$HERDR_PLUGIN_ROOT/deva-herdr\" publish -q"]
+
+[[events]]
+on = "workspace.renamed"
+command = ["sh", "-c", "exec sh \"$HERDR_PLUGIN_ROOT/deva-herdr\" publish -q"]
+
+[[actions]]
+id = "tidy"
+title = "deva: name, order and publish the fleet"
+contexts = ["workspace"]
+command = ["sh", "-c", "exec sh \"$HERDR_PLUGIN_ROOT/deva-herdr\" sync"]
+
+[[actions]]
+id = "agents"
+title = "deva: agent list, needs you first"
+contexts = ["workspace"]
+command = ["sh", "-c", "exec sh \"$HERDR_PLUGIN_ROOT/deva-herdr\" agents"]

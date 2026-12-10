@@ -1,0 +1,721 @@
+#!/bin/sh
+# shellcheck shell=sh
+# deva-herdr -- keep a herdr fleet in order, and let deva containers read it.
+#
+# Runs on the host, where herdr runs: from the herdr plugin next to this
+# file, or by hand. Containers never talk to herdr. Its socket can type
+# into any pane, which is code execution on the host, so deva never mounts
+# it. What a container may know is published as two files, and only a
+# container you give a read-only mount of them sees them.
+#
+# POSIX sh, jq, and nc or socat. herdr runs plugin hooks with sh.
+
+set -eu
+umask 077
+
+prog=deva-herdr
+VERSION=0.1.0
+
+EXIT_OK=0
+EXIT_ERROR=1
+EXIT_USAGE=2
+
+DRY_RUN=0
+QUIET=0
+CLEAR=0
+
+STATE_ROOT=${XDG_STATE_HOME:-$HOME/.local/state}/deva/herdr
+# Published for containers: fleet.txt and fleet.json, nothing else.
+FLEET_DIR=${DEVA_HERDR_FLEET_DIR:-$STATE_ROOT/fleet}
+# Private: the workspace names this script set, so it can keep them
+# current and leave yours alone.
+NAMES_FILE=$STATE_ROOT/names
+# Directory names that carry no meaning. A git repo named like this is a
+# catch-all holding many projects.
+SKIP_DIRS=${DEVA_HERDR_SKIP_DIRS:-WIP wip tmp}
+# The agent view's owner. Not "plugin:deva.herdr": herdr refuses a plugin
+# source when that plugin is not installed, and this also runs without it.
+VIEW_SOURCE=deva
+
+tab=$(printf '\t')
+nl='
+'
+
+log() { [ "$QUIET" -eq 1 ] || printf '%s\n' "$*"; }
+err() { printf '%s\n' "$*" >&2; }
+die() { err "$prog: error: $*"; exit "$EXIT_ERROR"; }
+require() { command -v "$1" >/dev/null 2>&1 || die "missing dependency: $1"; }
+
+usage() {
+  cat <<USAGE
+$prog - keep a herdr fleet in order, and let deva containers read it
+
+USAGE:
+  $prog <command> [OPTIONS]
+
+COMMANDS:
+  ls        Every workspace and the agents in it, in sidebar order
+  sync      names, then order, then publish: what the plugin runs
+  names     Name workspaces in a catch-all repo after their project
+  order     Put the sidebar in directory order
+  agents    Agent list: needs you first, then sidebar order
+  publish   Write the fleet where a container may read it
+
+OPTIONS:
+  -n, --dry-run   Print what would change, change nothing
+  -q, --quiet     Suppress non-error output
+  -c, --clear     agents: hand the list back to ui.agent_panel_sort
+  -h, --help      This help; '$prog <command> --help' for one command
+  -V, --version   Show version
+
+ENV:
+  HERDR_SOCKET_PATH     herdr API socket (default: the one herdr reports)
+  DEVA_HERDR_FLEET_DIR  Where publish writes (default: $FLEET_DIR)
+  DEVA_HERDR_SKIP_DIRS  Catch-all repo names (default: "WIP wip tmp")
+
+Runs on the host. Docs: https://docs.deva.sh/herdr/
+USAGE
+}
+
+usage_command() {
+  case $1 in
+    ls) cat <<'USAGE'
+deva-herdr ls - every workspace and the agents in it
+
+One read of the running server, in sidebar order: a count line, then each
+workspace with its directory, and under it each agent's state, kind, pane
+and what its terminal title says it is doing. An agent working somewhere
+other than its workspace shows its own directory.
+
+The directory is the one the workspace's agent works in, else its first
+pane's. names and order use the same one.
+USAGE
+    ;;
+    sync) cat <<'USAGE'
+deva-herdr sync - names, then order, then publish
+
+What the plugin runs on herdr's events. Runs take turns, and a run that
+finds another of its kind already waiting leaves the work to that one:
+it reads the server after this one would have, so it sees at least as
+much. A restore that detects every agent at once costs one or two runs.
+USAGE
+    ;;
+    names) cat <<'USAGE'
+deva-herdr names - name workspaces in a catch-all repo after their project
+
+herdr labels a workspace after the git root of its first pane, so every
+project inside a catch-all repo such as ~/src/WIP is labelled WIP. This
+renames each after the first directory under the repo root, date stamp
+dropped:
+
+  ~/src/WIP/260901_api/cmd   WIP -> api
+
+A second workspace in the same project is "api 2"; another project that
+drops to the same name keeps its date. A name set here follows the
+workspace's directory on the next run. Rename a workspace yourself and it
+is yours: never touched again.
+USAGE
+    ;;
+    order) cat <<'USAGE'
+deva-herdr order - put the sidebar in directory order
+
+Each workspace sorts by the directory it works in, compared one path
+segment at a time, so every directory is one block of rows at every
+depth: a project's workspaces together, its repo's other projects next to
+them, the org's other repos after that. Dated directories (260901_api)
+fall into date order.
+
+  ~/src/WIP/260901_api
+  ~/src/WIP/260901_api/cmd
+  ~/src/WIP/261008_skills
+  ~/src/deva
+
+A linked worktree sorts as its repository. Workspaces in one directory
+keep the order you gave them; a workspace with no directory yet stays
+last. One atomic workspace.move_block, only when something is out of
+place; focus does not move. The order is derived, not remembered: a
+workspace moved by hand goes back on the next run.
+USAGE
+    ;;
+    agents) cat <<'USAGE'
+deva-herdr agents - agent list: needs you first, then sidebar order
+
+herdr's "priority" sort ranks agents by attention, then by who changed
+state last, so an agent that starts or stops a turn jumps rows. This
+keeps the ranking and replaces the recency with the sidebar's order:
+
+  1. blocked   waiting on you
+  2. done      finished, not yet looked at
+  3. working
+  4. idle      finished and seen
+  5. unknown
+
+Sets herdr's agent view: the agent list, its next and previous keys and
+the numbered agent shortcuts. The panel header reads "attention". herdr
+forgets the view when the server exits; the plugin sets it at startup.
+--clear hands the list back to ui.agent_panel_sort.
+USAGE
+    ;;
+    publish) cat <<USAGE
+deva-herdr publish - write the fleet where a container may read it
+
+Writes, atomically:
+  $FLEET_DIR/fleet.txt    what 'deva-herdr ls' prints, with a timestamp
+  $FLEET_DIR/fleet.json   the same as data
+
+Workspace labels and directories, agent kinds, states and terminal titles:
+every project's. Nothing reaches a container until you mount the
+directory into it, read-only, in .deva:
+
+  VOLUME=\$HOME/.local/state/deva/herdr/fleet:/home/deva/.local/state/deva/herdr/fleet:ro
+
+Mount the directory, not the files: each publish replaces them, and a
+file mount keeps the replaced one. Its parent holds publish's private
+temp directory, so it must not be container-writable either.
+USAGE
+    ;;
+  esac
+}
+
+# --- herdr -------------------------------------------------------------------
+
+# A top-level "error" key, not the substring: a workspace may be named "error".
+query() {
+  json=$(herdr "$@") || die "herdr $* failed (is the server running?)"
+  if printf '%s' "$json" | jq -e 'has("error")' >/dev/null 2>&1; then
+    die "herdr $*: $(printf '%s' "$json" | jq -r '.error.message // .error')"
+  fi
+  printf '%s' "$json"
+}
+
+# workspace.move_block, workspace.rename and agent.view.set go over the
+# socket: one JSON request per line, one response, then the server closes.
+# Requests are built by jq, so no label or path is ever argv or shell. nc
+# ships with macOS; a Linux nc without -U (traditional, busybox) falls
+# through to socat.
+request() { # json -> $reply; prints the error and returns 1 on failure
+  sock=${HERDR_SOCKET_PATH:-$(herdr status server 2>/dev/null | sed -n 's/^[[:space:]]*socket:[[:space:]]*//p' | head -n 1)}
+  [ -S "$sock" ] || { err "$prog: error: no herdr socket at '$sock' (is the server running?)"; return 1; }
+  if nc -h 2>&1 | grep -q -- '-U'; then
+    reply=$(printf '%s\n' "$1" | nc -w 5 -U "$sock") || { err "$prog: error: socket request failed: $sock"; return 1; }
+  elif command -v socat >/dev/null 2>&1; then
+    reply=$(printf '%s\n' "$1" | socat -t 5 - "UNIX-CONNECT:$sock") || { err "$prog: error: socket request failed: $sock"; return 1; }
+  else
+    err "$prog: error: missing dependency: nc with -U, or socat"
+    return 1
+  fi
+  printf '%s' "$reply" | jq -e 'has("result")' >/dev/null 2>&1 && return 0
+  err "$prog: error: $(printf '%s' "$reply" | jq -r '.error.message // .' 2>/dev/null || printf '%s' "$reply")"
+  return 1
+}
+call() { request "$1" || exit "$EXIT_ERROR"; }
+
+# Hooks fire in bursts: a restore detects every agent at once. Unserialized,
+# a run holding an older read can finish last and write back what it saw.
+# So runs take turns on one lock, and a run that finds another of its own
+# command already waiting leaves the work to it: that one reads later.
+#
+# A lock is a symlink whose target is the holder's pid, made and read
+# atomically, in private state rather than a shared /tmp. It is stale only
+# when that pid is gone or is no longer a deva-herdr run (pids get reused).
+# Clearing a stale one is keyed on that dead pid: one reaper per pid, and
+# only a link still naming it is removed, so a lock taken meanwhile by a
+# live run is never touched. Locks are never moved.
+LOCK_DIR=$STATE_ROOT/lock
+held_wait=""
+held_run=""
+tmp_txt=""
+tmp_json=""
+
+holder() { readlink "$1" 2>/dev/null || true; }
+alive() {
+  [ -n "$1" ] && kill -0 "$1" 2>/dev/null || return 1
+  # Where ps cannot say (busybox), kill -0 has to do.
+  # -ww: procps cuts args at $COLUMNS even into a pipe.
+  args=$(ps -ww -p "$1" -o args= 2>/dev/null) || return 0
+  case $args in *deva-herdr*) return 0 ;; *) return 1 ;; esac
+}
+
+grab() { # lock path; 1 while a live run holds it
+  for _ in 1 2 3; do
+    ln -s "$$" "$1" 2>/dev/null && return 0
+    h=$(holder "$1")
+    if [ -z "$h" ]; then
+      # Released, or released and taken again, between ln and readlink.
+      if [ -L "$1" ] || [ ! -e "$1" ]; then continue; fi
+      die "$1 is not a lock; remove it"
+    fi
+    if alive "$h"; then return 1; fi
+    if ln -s "$$" "$1.reap.$h" 2>/dev/null; then
+      if [ "$(holder "$1")" = "$h" ]; then rm -f "$1"; fi
+      rm -f "$1.reap.$h"
+    else
+      r=$(holder "$1.reap.$h")
+      if [ -n "$r" ] && ! alive "$r"; then rm -f "$1.reap.$h"; fi # its reaper died mid-way
+    fi
+  done
+  return 1
+}
+
+release() { # lock path, if it is still ours
+  if [ -n "$1" ] && [ "$(holder "$1")" = "$$" ]; then rm -f "$1"; fi
+}
+
+take_lock() { # command
+  mkdir -p "$LOCK_DIR"
+  grab "$LOCK_DIR/$1.wait" || exit "$EXIT_OK"
+  held_wait=$LOCK_DIR/$1.wait
+  n=0
+  until grab "$LOCK_DIR/run"; do
+    n=$((n + 1))
+    [ "$n" -lt 600 ] || die "pid $(holder "$LOCK_DIR/run") has held $LOCK_DIR/run for a minute"
+    sleep 0.1
+  done
+  held_run=$LOCK_DIR/run
+  release "$held_wait"
+  held_wait=""
+}
+
+cleanup() {
+  [ -z "$tmp_txt" ] || rm -f "$tmp_txt"
+  [ -z "$tmp_json" ] || rm -f "$tmp_json"
+  release "$held_wait"
+  release "$held_run"
+}
+
+# --- shared jq ---------------------------------------------------------------
+
+# Where a workspace works: its first pane running an agent, since that is
+# where the work happens, else its first pane. Panes come in tab order.
+# The directory is foreground_cwd, the OS's answer for the pane's
+# foreground process; cwd is what the pane printed (OSC 7), and anything
+# running in it can print any directory. For a deva pane the foreground
+# process is the docker client on the host, so this is where it was
+# launched, not what the container says.
+#
+# clean: labels, directories and titles are text agents can influence.
+# Control characters go before anything reaches a terminal.
+# shellcheck disable=SC2016  # jq programs, not shell
+JQ_LIB='
+  def cwd_of: .foreground_cwd // .cwd // "";
+  def clean: gsub("[[:cntrl:]]"; "?");
+  def homes($s):
+    reduce $s.panes[] as $p ({};
+      ($p | cwd_of) as $cwd
+      | if .[$p.workspace_id] == null
+          or ((.[$p.workspace_id].agent | not) and $p.agent != null)
+        then .[$p.workspace_id] = {cwd: $cwd, agent: ($p.agent != null)}
+        else . end);
+  def spaces($n): if $n > 0 then " " * $n else "" end;
+  def lpad($n): tostring | spaces($n - length) + .;
+  def rpad($n): tostring | . + spaces($n - length);
+  def short($h): if $h != "" and (. == $h or startswith($h + "/")) then "~" + .[($h | length):] else . end;
+  def cut($n): if length > $n then .[:$n - 3] + "..." else . end;'
+
+# The sort key replaces "/" with \u0001, which sorts below every character
+# a path holds. Plain string order would put ~/src/api-v2 between ~/src/api
+# and ~/src/api/cmd and split the api directory; with the key, everything
+# under a directory sorts right after it, before any sibling.
+# shellcheck disable=SC2016
+PLAN='
+  .result.snapshot as $s | homes($s) as $home
+  | [$s.workspaces | to_entries[] | .key as $i | .value as $w
+     | (if ($w.worktree.is_linked_worktree? // false) then $w.worktree.repo_root
+        else ($home[$w.workspace_id].cwd // "") end) as $dir
+     | {was: $i, id: $w.workspace_id, label: $w.label, dir: $dir,
+        key: (if $dir == "" then "￿" else $dir | sub("/+$"; "") | gsub("/"; "\u0001") end)}]
+  | sort_by(.key, .was)
+  | {ids: map(.id),
+     moved: ([to_entries[] | select(.key != .value.was)] | length),
+     rows: [to_entries[] | [.key + 1, .value.was + 1, .value.label, .value.dir]]}'
+
+# fleet.json: a small, stable shape, not the raw snapshot (terminal ids,
+# layouts, scroll state). Containers and scripts read this.
+# shellcheck disable=SC2016
+FLEET='
+  .result.snapshot as $s | homes($s) as $home
+  | {version: 1, generated_at: $now, herdr: ($s.version // null),
+     workspaces: [$s.workspaces | to_entries[] | .value as $w
+       | {number: (.key + 1), id: $w.workspace_id, label: $w.label,
+          dir: ($home[$w.workspace_id].cwd // ""),
+          tabs: ($w.tab_count // 1), panes: ($w.pane_count // 1),
+          agents: [($s.agents // [])[] | select(.workspace_id == $w.workspace_id)
+            | {pane: .pane_id, agent: (.display_agent // .agent // "?"),
+               status: .agent_status, dir: cwd_of,
+               title: (.terminal_title_stripped // .title // "" | clean | cut(120))}]}]}'
+
+# fleet.txt and ls: the fleet as text.
+# shellcheck disable=SC2016
+FLEET_TEXT='
+  def count($k): map(select(.status == $k)) | length;
+  def many($noun): "\(.) \($noun)\(if . == 1 then "" else "s" end)";
+  [.workspaces[].agents[]] as $agents
+  | ([.workspaces[].label | clean | length] | max // 0) as $w
+  | ([$agents[].agent | clean | length] | max // 0) as $kw
+  | "\(.workspaces | length | many("workspace")), \([.workspaces[].tabs] | add // 0 | many("tab")), "
+    + "\([.workspaces[].panes] | add // 0 | many("pane")). \($agents | length | many("agent")): "
+    + ([["blocked", "done", "working", "idle", "unknown"][] as $k
+        | ($agents | count($k)) as $n | select($n > 0) | "\($n) \($k)"] | join(", ")
+       | if . == "" then "none" else . end),
+    "",
+    (.workspaces[] | .dir as $dir
+     | "\(.number | lpad(3))  \(.label | clean | rpad($w))  \($dir | short($h) | clean)"
+       + (if .tabs > 1 then "  (\(.tabs) tabs)" else "" end),
+       (.agents[]
+        | "       \(.status | clean | rpad(7))  \(.agent | clean | rpad($kw))  \(.pane | clean)"
+          + (if .dir != "" and .dir != $dir then "  \(.dir | short($h) | clean)" else "" end)
+          + (if .title == "" then "" else "  " + (.title | clean | cut(60)) end)))'
+
+fleet_json() {
+  snapshot=$(query api snapshot)
+  printf '%s' "$snapshot" | jq -c --arg now "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$JQ_LIB $FLEET" \
+    || die "cannot parse the session snapshot"
+}
+
+fleet_text() { jq -r --arg h "${HOME:-}" "$JQ_LIB $FLEET_TEXT"; }
+
+# --- ls / publish ------------------------------------------------------------
+
+cmd_ls() {
+  # Captured first: in a pipe, a failed read would exit 0 with no output.
+  fleet=$(fleet_json)
+  printf '%s' "$fleet" | fleet_text
+}
+
+cmd_publish() {
+  fleet=$(fleet_json)
+  if [ "$DRY_RUN" -eq 1 ]; then
+    printf 'DRY-RUN: write %s/fleet.txt and fleet.json\n' "$FLEET_DIR"
+    return 0
+  fi
+  # A container should only ever see this directory read-only. If one can
+  # write it anyway, it must not be able to aim the host's writes: the
+  # files are written in a private directory beside it and only renamed
+  # in, and rename(2) replaces a symlink instead of following it.
+  while [ "${FLEET_DIR%/}" != "$FLEET_DIR" ]; do FLEET_DIR=${FLEET_DIR%/}; done
+  case $FLEET_DIR in
+    /?*) ;;
+    *) die "DEVA_HERDR_FLEET_DIR must be an absolute path: '$FLEET_DIR'" ;;
+  esac
+  # Next to the published directory, so on the same filesystem and a
+  # rename, but never inside it.
+  fleet_tmp=${FLEET_DIR%/*}/.fleet-tmp
+  [ ! -L "$FLEET_DIR" ] || die "refusing to publish: $FLEET_DIR is a symlink"
+  mkdir -p "$FLEET_DIR" "$fleet_tmp" || die "cannot create $FLEET_DIR"
+  # Dot names: a symlink to a directory swapped in at the last instant gets
+  # a hidden, randomly named file, which nothing loads.
+  tmp_txt=$(mktemp "$fleet_tmp/.fleet.txt.XXXXXX") || die "cannot create a file in $fleet_tmp"
+  tmp_json=$(mktemp "$fleet_tmp/.fleet.json.XXXXXX") || die "cannot create a file in $fleet_tmp"
+  {
+    printf '# herdr fleet as of %s, from deva-herdr on the host\n' \
+      "$(printf '%s' "$fleet" | jq -r .generated_at)"
+    printf '%s' "$fleet" | fleet_text
+  } > "$tmp_txt" || die "cannot write $tmp_txt"
+  printf '%s\n' "$fleet" > "$tmp_json" || die "cannot write $tmp_json"
+  # mv onto a directory, or a symlink to one, moves inside it instead.
+  for f in fleet.txt fleet.json; do
+    if [ -L "$FLEET_DIR/$f" ]; then
+      rm -f "$FLEET_DIR/$f"
+    elif [ -d "$FLEET_DIR/$f" ]; then
+      die "refusing to publish: $FLEET_DIR/$f is a directory"
+    fi
+  done
+  # Rename on one filesystem: a reader never sees half a file.
+  mv "$tmp_txt" "$FLEET_DIR/fleet.txt" || die "cannot publish $FLEET_DIR/fleet.txt"
+  tmp_txt=""
+  mv "$tmp_json" "$FLEET_DIR/fleet.json" || die "cannot publish $FLEET_DIR/fleet.json"
+  tmp_json=""
+  log "published $FLEET_DIR"
+}
+
+# --- order -------------------------------------------------------------------
+
+cmd_order() {
+  snapshot=$(query api snapshot)
+  plan=$(printf '%s' "$snapshot" | jq -c "$JQ_LIB $PLAN") || die "cannot parse the session snapshot"
+  [ -n "$plan" ] || die "empty session snapshot"
+  moved=$(printf '%s' "$plan" | jq -r '.moved')
+  total=$(printf '%s' "$plan" | jq -r '.ids | length')
+
+  if [ "$DRY_RUN" -eq 1 ]; then
+    # new row, "<- old row" when it moves, label, directory
+    # shellcheck disable=SC2016
+    printf '%s' "$plan" | jq -r --arg h "${HOME:-}" "$JQ_LIB"'
+      ([.rows[][2] | clean | length] | max // 0) as $w
+      | .rows[]
+      | (if .[0] == .[1] then spaces(6) else "<- " + (.[1] | lpad(3)) end) as $from
+      | "\(.[0] | lpad(3)) \($from)  \(.[2] | clean | rpad($w))  \(.[3] | short($h) | clean)"'
+    printf 'DRY-RUN: %s of %s workspaces would move\n' "$moved" "$total"
+    return 0
+  fi
+  if [ "$moved" -eq 0 ]; then
+    log "in order: $total workspaces"
+    return 0
+  fi
+  call "$(printf '%s' "$plan" | jq -c \
+    '{id: "deva-herdr:order", method: "workspace.move_block", params: {workspace_ids: .ids}}')"
+  log "moved $moved of $total workspaces"
+}
+
+# --- agents ------------------------------------------------------------------
+
+cmd_agents() {
+  if [ "$CLEAR" -eq 1 ]; then
+    request=$(jq -cn --arg source "$VIEW_SOURCE" \
+      '{id: "deva-herdr:agents", method: "agent.view.clear", params: {source: $source}}')
+    done_msg="agent list back to ui.agent_panel_sort"
+  else
+    # "attention" is herdr's own ranking. The label is the panel header;
+    # past ~16 characters it overwrites "agents" at the default width.
+    request=$(jq -cn --arg source "$VIEW_SOURCE" '{
+      id: "deva-herdr:agents", method: "agent.view.set",
+      params: {source: $source, label: "attention",
+        sort: [{field: "attention", order: "desc"},
+               {field: "workspace_order"}, {field: "tab_order"}, {field: "pane_order"}]}}')
+    done_msg="agent list: attention first, then sidebar order"
+  fi
+  if [ "$DRY_RUN" -eq 1 ]; then
+    printf 'DRY-RUN: %s\n' "$request"
+    return 0
+  fi
+  call "$request"
+  log "$done_msg"
+}
+
+# --- names -------------------------------------------------------------------
+
+is_skip_dir() {
+  for skip in $SKIP_DIRS; do
+    [ "$1" != "$skip" ] || return 0
+  done
+  return 1
+}
+
+# 260901_bca-custom-dev -> bca-custom-dev, 20260901-x -> x. The stamp orders
+# a directory listing; in a picker it pushes the part that differs out of
+# the truncated width.
+strip_date() {
+  case $1 in
+    [0-9][0-9][0-9][0-9][0-9][0-9][_-]?*) printf '%s' "${1#???????}" ;;
+    [0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][_-]?*) printf '%s' "${1#?????????}" ;;
+    *) printf '%s' "$1" ;;
+  esac
+}
+
+# What a directory is, as "path<TAB>name<TAB>dated name". Inside a
+# catch-all repo: its project directory, named without the date stamp.
+# Anywhere else: what herdr itself shows, the git root or else the
+# directory. Nothing for a directory that no longer exists.
+identity_of() {
+  [ -d "$1" ] || return 0
+  if out=$(git -C "$1" rev-parse --show-toplevel --show-prefix 2>/dev/null); then
+    top=$(printf '%s\n' "$out" | sed -n 1p)
+    prefix=$(printf '%s\n' "$out" | sed -n 2p)
+    if is_skip_dir "${top##*/}" && [ -n "$prefix" ]; then
+      seg=${prefix%%/*}
+      printf '%s/%s\t%s\t%s' "$top" "$seg" "$(strip_date "$seg")" "$seg"
+    else
+      printf '%s\t%s\t%s' "$top" "${top##*/}" "${top##*/}"
+    fi
+  elif [ "$1" = "${HOME:-}" ]; then
+    printf '%s\t~\t~' "$1"
+  else
+    d=${1%/}
+    printf '%s\t%s\t%s' "$1" "${d##*/}" "${d##*/}"
+  fi
+}
+
+# Tables are tab-separated text; awk reads lookup keys from the
+# environment because -v would eat backslashes.
+#   $claims  id, name we set, cwd we set it from
+#   $homes   id, cwd of its agent pane, else of its first pane
+#   $owners  id, label, identity path; every workspace, built on demand
+field() { # table, key, column
+  printf '%s\n' "$1" | KEY=$2 COL=$3 awk -F "$tab" \
+    '$1 == ENVIRON["KEY"] { print $(ENVIRON["COL"]); exit }'
+}
+
+# Is $1 the label of a workspace other than $2, in identity path $3 when
+# given? Catch-all labels do not count: those workspaces are pending.
+is_taken() {
+  printf '%s\n' "$owners" | NAME=$1 SELF=$2 DIR=${3-} WANT_DIR=${3+1} SKIP=$SKIP_DIRS \
+    awk -F "$tab" '
+      BEGIN { n = split(ENVIRON["SKIP"], s, " "); for (i = 1; i <= n; i++) skip[s[i]] = 1 }
+      $1 != ENVIRON["SELF"] && $2 == ENVIRON["NAME"] && !($2 in skip) &&
+        (ENVIRON["WANT_DIR"] == "" || $3 == ENVIRON["DIR"]) { found = 1 }
+      END { exit !found }'
+}
+
+# First free name for workspace $1: the dateless name, then the dated one
+# unless the clash is this same project, then numbered. Two workspaces in
+# one project share a directory, so only a number tells them apart.
+free_name() { # id, name, dated name, identity path
+  for try in "$2" "$3"; do
+    is_taken "$try" "$1" || { printf '%s' "$try"; return 0; }
+    ! is_taken "$try" "$1" "$4" || break
+  done
+  n=2
+  while is_taken "$2 $n" "$1"; do n=$((n + 1)); done
+  printf '%s %s' "$2" "$n"
+}
+
+build_owners() {
+  owners=""
+  while IFS="$tab" read -r oid olabel; do
+    [ -n "$oid" ] || continue
+    ocwd=$(field "$homes" "$oid" 2)
+    opath=""
+    [ -z "$ocwd" ] || opath=$(identity_of "$ocwd" | cut -f1)
+    owners=$owners$oid$tab$olabel$tab$opath$nl
+  done <<ROWS
+$rows
+ROWS
+}
+
+cmd_names() {
+  # Tables are built by interpolation, not @tsv: @tsv escapes a backslash
+  # in a label, which would then never match the name stored for it.
+  spaces=$(query workspace list)
+  rows=$(printf '%s' "$spaces" | jq -r "$JQ_LIB"'
+    .result.workspaces[] | "\(.workspace_id | clean)\t\(.label | clean)"') \
+    || die "cannot parse workspace list"
+  claims=""
+  [ ! -f "$NAMES_FILE" ] || claims=$(cat "$NAMES_FILE")
+
+  # Ours to name: a catch-all label, or exactly the name we set last time.
+  # Any other label is herdr's or yours.
+  todo=""
+  while IFS="$tab" read -r id label; do
+    [ -n "$id" ] || continue
+    if is_skip_dir "$label" || [ "$(field "$claims" "$id" 2)" = "$label" ]; then
+      todo=$todo$id$tab$label$nl
+    fi
+  done <<ROWS
+$rows
+ROWS
+  [ -n "$todo" ] || { log "nothing to name"; return 0; }
+
+  panes=$(query pane list)
+  homes=$(printf '%s' "$panes" | jq -r "$JQ_LIB"'
+    homes(.result) | to_entries[] | "\(.key | clean)\t\(.value.cwd | clean)"') \
+    || die "cannot parse pane list"
+
+  owners=""
+  have_owners=0
+  kept=""
+  renamed=0
+  while IFS="$tab" read -r id label; do
+    [ -n "$id" ] || continue
+    cwd=$(field "$homes" "$id" 2)
+    old_cwd=$(field "$claims" "$id" 3)
+    owned=0
+    [ "$(field "$claims" "$id" 2)" != "$label" ] || owned=1
+    # Ours, and nothing moved: nothing to decide, and no git.
+    if [ "$owned" -eq 1 ] && [ "$cwd" = "$old_cwd" ]; then
+      kept=$kept$id$tab$label$tab$cwd$nl
+      continue
+    fi
+    ident=""
+    [ -z "$cwd" ] || ident=$(identity_of "$cwd")
+    if [ -z "$ident" ]; then
+      # The directory is gone. Keep the claim; a later cd settles it.
+      [ "$owned" -eq 0 ] || kept=$kept$id$tab$label$tab$old_cwd$nl
+      continue
+    fi
+    if [ "$have_owners" -eq 0 ]; then
+      require git
+      build_owners
+      have_owners=1
+    fi
+    path=$(printf '%s' "$ident" | cut -f1)
+    # The same clean the label is read back through, or the two differ
+    # and the name would look like yours.
+    short=$(jq -nr --arg s "$(printf '%s' "$ident" | cut -f2)" "$JQ_LIB"' $s | clean')
+    dated=$(jq -nr --arg s "$(printf '%s' "$ident" | cut -f3)" "$JQ_LIB"' $s | clean')
+    name=$(free_name "$id" "$short" "$dated" "$path")
+    if [ "$name" != "$label" ]; then
+      if [ "$DRY_RUN" -eq 1 ]; then
+        printf 'DRY-RUN: rename %s to %s\n' "$id" "$name"
+      # Over the socket: the CLI parses --session=... and --remote=...
+      # anywhere in argv, and a directory can be named that. A rename that
+      # fails keeps the old claim, so the next run tries again, and does
+      # not stop order and publish.
+      elif ! request "$(jq -cn --arg id "$id" --arg label "$name" \
+          '{id: "deva-herdr:names", method: "workspace.rename", params: {workspace_id: $id, label: $label}}')"; then
+        err "$prog: rename $id to '$name' failed; next run tries again"
+        [ "$owned" -eq 0 ] || kept=$kept$id$tab$label$tab$old_cwd$nl
+        continue
+      fi
+      log "$id $label -> $name"
+      owners=$(printf '%s\n' "$owners" | ID=$id NAME=$name awk -F "$tab" \
+        'BEGIN { OFS = FS } $1 == ENVIRON["ID"] { $2 = ENVIRON["NAME"] } { print }')$nl
+      renamed=$((renamed + 1))
+    fi
+    kept=$kept$id$tab$name$tab$cwd$nl
+  done <<TODO
+$todo
+TODO
+
+  # Claims on workspaces that closed, or that you renamed, drop out here.
+  kept=$(printf '%s' "$kept")
+  if [ "$kept" != "$claims" ]; then
+    if [ "$DRY_RUN" -eq 1 ]; then
+      printf 'DRY-RUN: record %s\n' "$NAMES_FILE"
+    else
+      # Explicit: under sync this runs on the left of ||, where set -e is
+      # off, and a truncated claims file would make every name look yours.
+      mkdir -p "${NAMES_FILE%/*}" || die "cannot create ${NAMES_FILE%/*}"
+      printf '%s\n' "$kept" > "$NAMES_FILE.$$" || { rm -f "$NAMES_FILE.$$"; die "cannot write $NAMES_FILE"; }
+      mv "$NAMES_FILE.$$" "$NAMES_FILE" || die "cannot write $NAMES_FILE"
+    fi
+  fi
+  log "$renamed renamed"
+}
+
+# --- main --------------------------------------------------------------------
+
+command=""
+while [ $# -gt 0 ]; do
+  case $1 in
+    -h|--help)
+      if [ -n "$command" ]; then usage_command "$command"; else usage; fi
+      exit "$EXIT_OK" ;;
+    -V|--version) printf '%s %s\n' "$prog" "$VERSION"; exit "$EXIT_OK" ;;
+    -n|--dry-run) DRY_RUN=1 ;;
+    -q|--quiet) QUIET=1 ;;
+    -c|--clear) CLEAR=1 ;;
+    -*) err "$prog: unknown option: $1"; usage >&2; exit "$EXIT_USAGE" ;;
+    help)
+      if [ -z "$command" ] && [ $# -gt 1 ]; then usage_command "$2"; else usage; fi
+      exit "$EXIT_OK" ;;
+    ls|sync|names|order|agents|publish)
+      [ -z "$command" ] || { err "$prog: one command at a time"; exit "$EXIT_USAGE"; }
+      command=$1 ;;
+    *) err "$prog: unknown command: $1"; usage >&2; exit "$EXIT_USAGE" ;;
+  esac
+  shift
+done
+[ -n "$command" ] || { usage; exit "$EXIT_USAGE"; }
+[ "$CLEAR" -eq 0 ] || [ "$command" = agents ] || die "--clear is for agents"
+
+require herdr
+require jq
+
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+
+case $command in
+  ls) cmd_ls ;;
+  agents) cmd_agents ;;
+  sync)
+    [ "$DRY_RUN" -eq 1 ] || take_lock sync
+    # Each step in a subshell, so one that fails (a rename refused, a
+    # workspace closed mid-run) does not cost the fleet its publish. The
+    # lock stays with this shell: subshells do not run its EXIT trap.
+    (cmd_names) || err "$prog: names failed; ordering and publishing anyway"
+    (cmd_order) || err "$prog: order failed; publishing anyway"
+    cmd_publish ;;
+  *)
+    [ "$DRY_RUN" -eq 1 ] || take_lock "$command"
+    "cmd_$command" ;;
+esac

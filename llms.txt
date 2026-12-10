@@ -49,5 +49,6 @@ deva.sh claude --debug --dry-run   # inspect the docker run before trusting it
 - [Advanced Usage](https://docs.deva.sh/advanced-usage/): extra mounts, env wiring, multiple identities per project
 - [Troubleshooting](https://docs.deva.sh/troubleshooting/): common failures and how to diagnose them
 - [Philosophy](https://docs.deva.sh/philosophy/): why the container is the sandbox and agent permission prompts are theater
+- [herdr](https://docs.deva.sh/herdr/): herdr plugin -- sidebar in directory order, a calmer agent list, and the fleet readable from containers through a read-only mount; the herdr socket never enters a container
 - [Custom Images](https://docs.deva.sh/custom-images/): extending the base image for your stack
 - [Security Policy](https://github.com/thevibeworks/deva/blob/main/SECURITY.md): what deva protects against and what it explicitly does not

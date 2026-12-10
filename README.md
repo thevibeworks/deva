@@ -61,6 +61,16 @@ deva.sh --show-config    # read resolved config
 
 The full security boundary is in [SECURITY.md](SECURITY.md).
 
+## herdr
+
+If you watch your agents in [herdr](https://herdr.dev):
+
+```bash
+herdr plugin install thevibeworks/deva/herdr
+```
+
+The sidebar sorts by directory, catch-all repos get project names, the agent list stops reshuffling on every turn, and a container you allow can read the whole fleet through a read-only mount. The herdr socket never enters a container. [docs.deva.sh/herdr](https://docs.deva.sh/herdr/)
+
 ## Images
 
 Stable:

@@ -116,6 +116,10 @@ for file in "${agent_files[@]}"; do
     download "agents/$file" "$INSTALL_DIR/agents/$file"
 done
 
+# Inert without herdr; the herdr plugin carries its own copy.
+echo "Downloading deva-herdr..."
+download "herdr/deva-herdr" "$INSTALL_DIR/deva-herdr"
+
 echo ""
 if docker image inspect "$DOCKER_IMAGE" >/dev/null 2>&1; then
     echo "Using local Docker image: $DOCKER_IMAGE"
@@ -151,6 +155,7 @@ echo "  - $INSTALL_DIR/agents/pi.sh"
 echo "  - $INSTALL_DIR/agents/dsh.sh"
 echo "  - $INSTALL_DIR/agents/cursor.sh"
 echo "  - $INSTALL_DIR/agents/shared_auth.sh"
+echo "  - $INSTALL_DIR/deva-herdr"
 echo ""
 echo "Quick start:"
 echo "  1. Make sure Docker is running"
