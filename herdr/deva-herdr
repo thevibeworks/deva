@@ -216,8 +216,10 @@ call() { request "$1" || exit "$EXIT_ERROR"; }
 #
 # A lock is a symlink whose target is the holder's pid, made and read
 # atomically, in private state rather than a shared /tmp. It is stale only
-# when that pid is gone, never by age, and it is renamed away before it is
-# cleared, so of two runs that find it dead only one clears it.
+# when that pid is gone or is no longer a deva-herdr run (pids get reused).
+# Clearing a stale one is keyed on that dead pid: one reaper per pid, and
+# only a link still naming it is removed, so a lock taken meanwhile by a
+# live run is never touched. Locks are never moved.
 LOCK_DIR=$STATE_ROOT/lock
 held_wait=""
 held_run=""
@@ -225,22 +227,34 @@ tmp_txt=""
 tmp_json=""
 
 holder() { readlink "$1" 2>/dev/null || true; }
-alive() { [ -n "$1" ] && kill -0 "$1" 2>/dev/null; }
+alive() {
+  [ -n "$1" ] && kill -0 "$1" 2>/dev/null || return 1
+  # Where ps cannot say (busybox), kill -0 has to do.
+  args=$(ps -p "$1" -o args= 2>/dev/null) || return 0
+  case $args in *deva-herdr*) return 0 ;; *) return 1 ;; esac
+}
 
-grab() { # lock path; 1 while a live process holds it
+grab() { # lock path; 1 while a live run holds it
   for _ in 1 2 3; do
     ln -s "$$" "$1" 2>/dev/null && return 0
     h=$(holder "$1")
+    if [ -z "$h" ]; then
+      [ -e "$1" ] || [ -L "$1" ] || continue # released meanwhile: try again
+      die "$1 is not a lock; remove it"
+    fi
     if alive "$h"; then return 1; fi
-    if mv "$1" "$1.$$" 2>/dev/null; then
-      if [ "$(holder "$1.$$")" = "$h" ]; then
-        rm -rf "$1.$$"
-      else
-        mv "$1.$$" "$1" 2>/dev/null || true # a live one, taken meanwhile: put it back
-      fi
+    if ln -s "$$" "$1.reap.$h" 2>/dev/null; then
+      if [ "$(holder "$1")" = "$h" ]; then rm -f "$1"; fi
+      rm -f "$1.reap.$h"
+    elif ! alive "$(holder "$1.reap.$h")"; then
+      rm -f "$1.reap.$h" # its reaper died mid-way
     fi
   done
   return 1
+}
+
+release() { # lock path, if it is still ours
+  if [ -n "$1" ] && [ "$(holder "$1")" = "$$" ]; then rm -f "$1"; fi
 }
 
 take_lock() { # command
@@ -254,16 +268,15 @@ take_lock() { # command
     sleep 0.1
   done
   held_run=$LOCK_DIR/run
-  rm -f "$held_wait"
+  release "$held_wait"
   held_wait=""
 }
 
 cleanup() {
   [ -z "$tmp_txt" ] || rm -f "$tmp_txt"
   [ -z "$tmp_json" ] || rm -f "$tmp_json"
-  for lock in "$held_wait" "$held_run"; do
-    if [ -n "$lock" ] && [ "$(holder "$lock")" = "$$" ]; then rm -f "$lock"; fi
-  done
+  release "$held_wait"
+  release "$held_run"
 }
 
 # --- shared jq ---------------------------------------------------------------
@@ -372,19 +385,30 @@ cmd_publish() {
     return 0
   fi
   # A container should only ever see this directory read-only. If one can
-  # write it anyway, it must not be able to aim the host's write elsewhere:
-  # mktemp makes the file itself and refuses one that exists, and nothing
-  # is renamed over a symlink or into a directory.
+  # write it anyway, it must not be able to aim the host's writes: the
+  # files are written in a private directory beside it and only renamed
+  # in, and rename(2) replaces a symlink instead of following it.
+  while [ "${FLEET_DIR%/}" != "$FLEET_DIR" ]; do FLEET_DIR=${FLEET_DIR%/}; done
+  case $FLEET_DIR in
+    /?*) ;;
+    *) die "DEVA_HERDR_FLEET_DIR must be an absolute path: '$FLEET_DIR'" ;;
+  esac
+  # Next to the published directory, so on the same filesystem and a
+  # rename, but never inside it.
+  fleet_tmp=${FLEET_DIR%/*}/.fleet-tmp
   [ ! -L "$FLEET_DIR" ] || die "refusing to publish: $FLEET_DIR is a symlink"
-  mkdir -p "$FLEET_DIR"
-  tmp_txt=$(mktemp "$FLEET_DIR/.fleet.txt.XXXXXX") || die "cannot create a file in $FLEET_DIR"
-  tmp_json=$(mktemp "$FLEET_DIR/.fleet.json.XXXXXX") || die "cannot create a file in $FLEET_DIR"
+  mkdir -p "$FLEET_DIR" "$fleet_tmp" || die "cannot create $FLEET_DIR"
+  # Dot names: a symlink to a directory swapped in at the last instant gets
+  # a hidden, randomly named file, which nothing loads.
+  tmp_txt=$(mktemp "$fleet_tmp/.fleet.txt.XXXXXX") || die "cannot create a file in $fleet_tmp"
+  tmp_json=$(mktemp "$fleet_tmp/.fleet.json.XXXXXX") || die "cannot create a file in $fleet_tmp"
   {
     printf '# herdr fleet as of %s, from deva-herdr on the host\n' \
       "$(printf '%s' "$fleet" | jq -r .generated_at)"
     printf '%s' "$fleet" | fleet_text
-  } > "$tmp_txt"
-  printf '%s\n' "$fleet" > "$tmp_json"
+  } > "$tmp_txt" || die "cannot write $tmp_txt"
+  printf '%s\n' "$fleet" > "$tmp_json" || die "cannot write $tmp_json"
+  # mv onto a directory, or a symlink to one, moves inside it instead.
   for f in fleet.txt fleet.json; do
     if [ -L "$FLEET_DIR/$f" ]; then
       rm -f "$FLEET_DIR/$f"
@@ -392,10 +416,10 @@ cmd_publish() {
       die "refusing to publish: $FLEET_DIR/$f is a directory"
     fi
   done
-  # Same directory, then rename: a reader never sees half a file.
-  mv "$tmp_txt" "$FLEET_DIR/fleet.txt"
+  # Rename on one filesystem: a reader never sees half a file.
+  mv "$tmp_txt" "$FLEET_DIR/fleet.txt" || die "cannot publish $FLEET_DIR/fleet.txt"
   tmp_txt=""
-  mv "$tmp_json" "$FLEET_DIR/fleet.json"
+  mv "$tmp_json" "$FLEET_DIR/fleet.json" || die "cannot publish $FLEET_DIR/fleet.json"
   tmp_json=""
   log "published $FLEET_DIR"
 }
@@ -600,8 +624,10 @@ ROWS
       have_owners=1
     fi
     path=$(printf '%s' "$ident" | cut -f1)
-    short=$(printf '%s' "$ident" | cut -f2 | tr -d '\000-\037\177')
-    dated=$(printf '%s' "$ident" | cut -f3 | tr -d '\000-\037\177')
+    # The same clean the label is read back through, or the two differ
+    # and the name would look like yours.
+    short=$(jq -nr --arg s "$(printf '%s' "$ident" | cut -f2)" "$JQ_LIB"' $s | clean')
+    dated=$(jq -nr --arg s "$(printf '%s' "$ident" | cut -f3)" "$JQ_LIB"' $s | clean')
     name=$(free_name "$id" "$short" "$dated" "$path")
     if [ "$name" != "$label" ]; then
       if [ "$DRY_RUN" -eq 1 ]; then
@@ -632,9 +658,11 @@ TODO
     if [ "$DRY_RUN" -eq 1 ]; then
       printf 'DRY-RUN: record %s\n' "$NAMES_FILE"
     else
-      mkdir -p "${NAMES_FILE%/*}"
-      printf '%s\n' "$kept" > "$NAMES_FILE.$$"
-      mv "$NAMES_FILE.$$" "$NAMES_FILE"
+      # Explicit: under sync this runs on the left of ||, where set -e is
+      # off, and a truncated claims file would make every name look yours.
+      mkdir -p "${NAMES_FILE%/*}" || die "cannot create ${NAMES_FILE%/*}"
+      printf '%s\n' "$kept" > "$NAMES_FILE.$$" || { rm -f "$NAMES_FILE.$$"; die "cannot write $NAMES_FILE"; }
+      mv "$NAMES_FILE.$$" "$NAMES_FILE" || die "cannot write $NAMES_FILE"
     fi
   fi
   log "$renamed renamed"

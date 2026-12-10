@@ -252,7 +252,8 @@ assert_eq "runs past a dead holder" "in order: 10 workspaces" "$(run sync | grep
 assert_eq "and clears it" "" "$(find "$locks" -mindepth 1)"
 
 echo "=== a live waiter takes the work ==="
-sleep 30 & live=$!
+# Looks like a deva-herdr run to ps; a plain sleep is a reused pid.
+sh -c 'sleep 30; :' deva-herdr & live=$!
 ln -s "$live" "$locks/sync.wait"
 start=$(date +%s)
 run sync
@@ -261,6 +262,46 @@ assert_eq "sent nothing" "0" "$(sent)"
 assert_eq "left the waiter's lock alone" "$live" "$(readlink "$locks/sync.wait")"
 rm -f "$locks/sync.wait"
 kill "$live" 2>/dev/null || true
+
+echo "=== a pid reused by something else ==="
+# The holder died and its pid now belongs to an unrelated process. kill -0
+# alone would call that alive and stall every run behind it.
+sleep 30 & other=$!
+ln -s "$other" "$locks/run"
+ln -s "$other" "$locks/sync.wait"
+assert_eq "not taken for a live run" "in order: 10 workspaces" "$(run sync 2>&1 | grep 'in order')"
+kill "$other" 2>/dev/null || true
+assert_eq "and cleared" "" "$(find "$locks" -mindepth 1)"
+
+echo "=== a stale read never displaces a live lock ==="
+# The race a stress test only hits by luck, made exact. A run holds the
+# lock. A waiter read the holder before that run took it and still thinks
+# it is a dead pid. At the waiter's next lock read, a third run tries to
+# take the lock. Only a waiter that moved the live lock aside lets it in.
+helpers=$work/helpers.sh
+# holder, alive and grab sit together, up to release (or take_lock).
+awk '/^holder\(\) \{/ { on = 1 } /^(release|take_lock)\(\) \{/ { on = 0 } on' "$CLI" > "$helpers"
+race=$work/race
+mkdir -p "$race/bin"
+real_readlink=$(command -v readlink)
+cat > "$race/bin/readlink" <<EOF
+#!/bin/sh
+n=\$(cat "$race/n" 2>/dev/null || echo 0); n=\$((n + 1)); echo "\$n" > "$race/n"
+[ "\$n" -ne 1 ] || { echo "\$STALE"; exit 0; }
+[ "\$n" -ne 2 ] || { ln -s 99999999 "\$LOCK" 2>/dev/null && echo in > "$race/third"; }
+exec "$real_readlink" "\$@"
+EOF
+chmod 755 "$race/bin/readlink"
+sh -c 'exit 0' & dead=$!
+wait "$dead"
+sh -c 'sleep 30; :' deva-herdr & holder_pid=$!
+ln -s "$holder_pid" "$race/run"
+PATH="$race/bin:$PATH" STALE=$dead LOCK=$race/run \
+    sh -c 'die() { exit 1; }; . "$2"; grab "$1"; echo "rc=$?"' deva-herdr "$race/run" "$helpers" > "$race/out"
+assert_eq "the waiter backs off" "rc=1" "$(cat "$race/out")"
+assert_eq "no third run got in" "" "$(cat "$race/third" 2>/dev/null)"
+assert_eq "the live lock is untouched" "$holder_pid" "$(readlink "$race/run")"
+kill "$holder_pid" 2>/dev/null || true
 
 echo "=== hostile names ==="
 # A project directory named like a herdr CLI option. The rename goes over
@@ -307,17 +348,26 @@ assert_eq "and leaves no temp files" "fleet.json fleet.txt" \
     "$(find "$fleet" -mindepth 1 -maxdepth 1 -exec basename {} \; | sort | tr '\n' ' ' | sed 's/ $//')"
 rmdir "$fleet/fleet.json"
 
-# The planted temp file: a run's pid is guessable, and a writer that used
-# it in a temp name would write through whatever sits there. exec keeps
-# the subshell's pid, so this plants exactly the names such a run would use.
+# A container watching a writable fleet dir swaps any new temp file for a
+# symlink before the host writes it. The jq wrapper plays that container,
+# mid-publish. The host must never write through what it finds there.
+real_jq=$(command -v jq)
+cat > "$work/bin/jq" <<EOF
+#!/bin/sh
+if [ -n "\${ATTACK_DIR:-}" ]; then
+  for f in "\$ATTACK_DIR"/.fleet*; do
+    [ -f "\$f" ] && [ ! -L "\$f" ] && rm -f "\$f" && ln -s "\$ATTACK_TARGET" "\$f"
+  done
+fi
+exec "$real_jq" "\$@"
+EOF
+chmod 755 "$work/bin/jq"
 printf 'keep\n' > "$outside"
-(sleep 1; exec env FAKE="$work" PATH="$work/bin:$PATH" HOME="$src" XDG_STATE_HOME="$work/state" \
-    HERDR_SOCKET_PATH='' sh "$CLI" publish -q) & pid=$!
-ln -s "$outside" "$fleet/.fleet.txt.$pid"
-ln -s "$outside" "$fleet/.fleet.json.$pid"
-wait "$pid"
-assert_eq "a planted temp name is not written through" "keep" "$(cat "$outside")"
-rm -f "$fleet/.fleet.txt.$pid" "$fleet/.fleet.json.$pid"
+ATTACK_DIR=$fleet ATTACK_TARGET=$outside run publish -q
+assert_eq "a temp file swapped mid-publish is not written through" "keep" "$(cat "$outside")"
+assert_eq "nothing but the two files in the fleet dir" "fleet.json fleet.txt" \
+    "$(find "$fleet" -mindepth 1 -maxdepth 1 -exec basename {} \; | sort | tr '\n' ' ' | sed 's/ $//')"
+rm -f "$work/bin/jq"
 
 echo "=== transport ==="
 run agents -q

@@ -176,10 +176,12 @@ influence what deva-herdr reads, and that is handled as data:
   never as a command-line argument, so a directory named like a flag is
   just a name. The only command run in a workspace's directory is
   `git rev-parse`.
-- Keep the mount read-only. Even so, `publish` writes through `mktemp`
-  and refuses a symlink or a directory where its files go, so a fleet
-  directory a container could write still cannot aim the host's write
-  elsewhere. It can still change what the other containers read.
+- Keep the mount read-only. A container that can write the fleet
+  directory can change what the other containers read. It still cannot
+  aim the host's writes: the files are written in a private directory
+  beside it and only renamed in, and a rename replaces a symlink instead
+  of following it. At worst, a symlink to a directory swapped in at the
+  last instant receives a hidden, randomly named file.
 
 The plugin itself is host code: install it from GitHub, never link it
 from a checkout a container can write.
