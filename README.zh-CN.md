@@ -61,6 +61,16 @@ deva.sh --show-config    # 看解析后的配置
 
 安全边界的完整说明见 [SECURITY.md](SECURITY.md)。
 
+## herdr
+
+如果你用 [herdr](https://herdr.dev) 看着你的 agent：
+
+```bash
+herdr plugin install thevibeworks/deva/herdr
+```
+
+侧边栏按目录排序，catch-all 仓库里的 workspace 改用项目名，agent 列表不再每一轮都重新洗牌；你允许的容器可以通过只读挂载读到整个 fleet。herdr 的 socket 从不进入容器。[docs.deva.sh/herdr](https://docs.deva.sh/herdr/)
+
 ## 镜像
 
 稳定版：

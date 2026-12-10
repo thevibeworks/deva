@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **herdr plugin (#576).** `herdr plugin install thevibeworks/deva/herdr`.
+  The sidebar sorts by directory, so a project's workspaces sit together
+  instead of wherever they were created; workspaces in a catch-all repo
+  are named after their project instead of `WIP`; the agent list ranks
+  needs-you first, then follows the sidebar instead of reshuffling on
+  every turn. The fleet is published as `fleet.txt`/`fleet.json` under
+  `~/.local/state/deva/herdr/fleet/`, which a container sees only through
+  a read-only `VOLUME` you add. The herdr socket never enters a
+  container: it can type into any host pane. `deva-herdr` is the CLI;
+  `install.sh` puts it next to `deva.sh`. Docs: docs/herdr.md.
+
 ### Changed
 - **Agent CLI pins refreshed.** `deva:latest` (v0.20.0) ships Claude Code
   2.1.302, which cannot run Fable 5.2 (needs 2.1.321) and predates the

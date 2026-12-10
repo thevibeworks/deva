@@ -37,6 +37,9 @@ jobs:
       - name: Test help surface routing
         run: ./scripts/test-help-surface.sh
 
+      - name: Test herdr plugin (deva-herdr)
+        run: bash scripts/test-herdr.sh
+
       - name: Test version output
         run: |
           ./deva.sh --version
