@@ -297,10 +297,30 @@ wait "$dead"
 sh -c 'sleep 30; :' deva-herdr & holder_pid=$!
 ln -s "$holder_pid" "$race/run"
 PATH="$race/bin:$PATH" STALE=$dead LOCK=$race/run \
-    sh -c 'die() { exit 1; }; . "$2"; grab "$1"; echo "rc=$?"' deva-herdr "$race/run" "$helpers" > "$race/out"
+    sh -c 'die() { exit 1; }; . "$2"; grab "$1"; echo "rc=$?"' deva-herdr "$race/run" "$helpers" > "$race/out" || true
 assert_eq "the waiter backs off" "rc=1" "$(cat "$race/out")"
 assert_eq "no third run got in" "" "$(cat "$race/third" 2>/dev/null)"
 assert_eq "the live lock is untouched" "$holder_pid" "$(readlink "$race/run")"
+kill "$holder_pid" 2>/dev/null || true
+
+# Its holder released between the waiter's ln and readlink, and another
+# run took it again: the empty read is contention, not a broken lock.
+rm -f "$race/n" "$race/third"
+sh -c 'sleep 30; :' deva-herdr & holder_pid=$!
+ln -sf "$holder_pid" "$race/run"
+PATH="$race/bin:$PATH" STALE='' LOCK=$race/run \
+    sh -c 'die() { echo died; exit 1; }; . "$2"; grab "$1"; echo "rc=$?"' deva-herdr "$race/run" "$helpers" > "$race/out" || true
+assert_eq "an empty read backs off instead of dying" "rc=1" "$(cat "$race/out")"
+kill "$holder_pid" 2>/dev/null || true
+
+# procps cuts ps args at $COLUMNS even into a pipe. A live holder whose
+# command line is long must not look dead to a hook with COLUMNS set.
+pad=$(printf '/long%.0s' $(seq 1 40))
+sh -c 'sleep 30; :' "$pad/deva-herdr" & holder_pid=$!
+ln -sf "$holder_pid" "$race/run"
+COLUMNS=40 sh -c 'die() { exit 1; }; . "$2"; grab "$1"; echo "rc=$?"' deva-herdr "$race/run" "$helpers" > "$race/out" || true
+assert_eq "a long-named live holder stays alive under COLUMNS" "rc=1" "$(cat "$race/out")"
+assert_eq "and keeps its lock" "$holder_pid" "$(readlink "$race/run")"
 kill "$holder_pid" 2>/dev/null || true
 
 echo "=== hostile names ==="

@@ -170,7 +170,8 @@ directory into it, read-only, in .deva:
   VOLUME=\$HOME/.local/state/deva/herdr/fleet:/home/deva/.local/state/deva/herdr/fleet:ro
 
 Mount the directory, not the files: each publish replaces them, and a
-file mount keeps the replaced one.
+file mount keeps the replaced one. Its parent holds publish's private
+temp directory, so it must not be container-writable either.
 USAGE
     ;;
   esac
@@ -230,7 +231,8 @@ holder() { readlink "$1" 2>/dev/null || true; }
 alive() {
   [ -n "$1" ] && kill -0 "$1" 2>/dev/null || return 1
   # Where ps cannot say (busybox), kill -0 has to do.
-  args=$(ps -p "$1" -o args= 2>/dev/null) || return 0
+  # -ww: procps cuts args at $COLUMNS even into a pipe.
+  args=$(ps -ww -p "$1" -o args= 2>/dev/null) || return 0
   case $args in *deva-herdr*) return 0 ;; *) return 1 ;; esac
 }
 
@@ -239,15 +241,17 @@ grab() { # lock path; 1 while a live run holds it
     ln -s "$$" "$1" 2>/dev/null && return 0
     h=$(holder "$1")
     if [ -z "$h" ]; then
-      [ -e "$1" ] || [ -L "$1" ] || continue # released meanwhile: try again
+      # Released, or released and taken again, between ln and readlink.
+      if [ -L "$1" ] || [ ! -e "$1" ]; then continue; fi
       die "$1 is not a lock; remove it"
     fi
     if alive "$h"; then return 1; fi
     if ln -s "$$" "$1.reap.$h" 2>/dev/null; then
       if [ "$(holder "$1")" = "$h" ]; then rm -f "$1"; fi
       rm -f "$1.reap.$h"
-    elif ! alive "$(holder "$1.reap.$h")"; then
-      rm -f "$1.reap.$h" # its reaper died mid-way
+    else
+      r=$(holder "$1.reap.$h")
+      if [ -n "$r" ] && ! alive "$r"; then rm -f "$1.reap.$h"; fi # its reaper died mid-way
     fi
   done
   return 1

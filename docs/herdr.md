@@ -181,7 +181,10 @@ influence what deva-herdr reads, and that is handled as data:
   aim the host's writes: the files are written in a private directory
   beside it and only renamed in, and a rename replaces a symlink instead
   of following it. At worst, a symlink to a directory swapped in at the
-  last instant receives a hidden, randomly named file.
+  last instant receives a hidden, randomly named file. That holds while
+  the fleet directory's parent stays private, as the default does: if you
+  move it with `DEVA_HERDR_FLEET_DIR`, keep it out of anything a
+  container mounts writable.
 
 The plugin itself is host code: install it from GitHub, never link it
 from a checkout a container can write.
