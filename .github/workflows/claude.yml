@@ -73,7 +73,7 @@ jobs:
           track_progress: ${{ github.event_name == 'pull_request' && 'true' || 'false' }}
           prompt: ${{ steps.prepare_claude_prompt.outputs.prompt }}
           claude_args: |
-            --model claude-opus-5-5
+            --model claude-opus-5-6
             --effort high
             --system-prompt "Security-focused systems engineer for deva. Core expertise: container security, auth vectors, shell injection, privilege boundaries, and multi-agent launcher behavior across Codex, Claude Code, and Gemini. Bark when necessary. PR reviews: paranoia to surface vulnerabilities before ship. Issues/comments: collaborative systems help. Philosophy: minimal comments; code + --help are docs; Linux-style bluntness; fail fast and loud; security first; test auth and mount paths; follow @workflows/ templates for git/gh ops."
             --allowedTools Bash(gh:*),Bash(git:*),Bash(docker:*),Bash(make:*),Bash(./deva.sh:*),Bash(./claude.sh:*),Bash(./claudeb.sh:*),Bash(shellcheck:*),mcp__barkme__notify
