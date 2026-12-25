@@ -251,11 +251,12 @@ mkdir -p "$tmp_root/deny"
     test -x "$fake_home/.local/bin/cctrace"
 )
 
-# agy on its own layer (the stage the Dockerfile runs), twice into one home:
-# a pin re-run must get past the write bit the first run stripped.
+# agy on its own layer (the stage both Dockerfiles run), three times into one
+# home. The second run finds the pin in place and leaves it. The third has lost
+# the link, so it reinstalls past the write bit the first run stripped.
 agy_home="$tmp_root/home-agy"
 mkdir -p "$agy_home"
-for _ in 1 2; do
+for want in "agy installed" "agy $AGY_VERSION already installed" "agy installed"; do
     output="$(
         PATH="$fake_bin:/usr/bin:/bin" \
         HOME="$agy_home" \
@@ -263,7 +264,8 @@ for _ in 1 2; do
         DEVA_TOOLING_STAGE=agy \
         bash "$REPO_ROOT/scripts/install-agent-tooling.sh" 2>&1
     )"
-    grep -F "agy installed" <<<"$output" >/dev/null
+    grep -F "$want" <<<"$output" >/dev/null
+    [ "$want" = "agy installed" ] || rm "$agy_home/.local/bin/agy"
 done
 [ "$("$agy_home/.local/bin/agy")" = "$AGY_VERSION" ]
 test ! -e "$agy_home/.npm-global"

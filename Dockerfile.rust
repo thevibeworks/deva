@@ -17,7 +17,6 @@ ARG OPENCODE_VERSION=1.18.14
 ARG PI_CODING_AGENT_VERSION=0.84.1
 ARG DSH_VERSION=0.1.0-rc.6
 ARG CURSOR_CLI_VERSION=2026.08.11-e8db854
-ARG AGY_VERSION=1.5.13
 ARG CCX_VERSION=v0.7.0
 ARG PLAYWRIGHT_VERSION=1.60.0
 ARG RUST_TOOLCHAINS="stable"
@@ -33,7 +32,6 @@ LABEL org.opencontainers.image.opencode_version=${OPENCODE_VERSION}
 LABEL org.opencontainers.image.pi_coding_agent_version=${PI_CODING_AGENT_VERSION}
 LABEL org.opencontainers.image.dsh_version=${DSH_VERSION}
 LABEL org.opencontainers.image.cursor_cli_version=${CURSOR_CLI_VERSION}
-LABEL org.opencontainers.image.agy_version=${AGY_VERSION}
 LABEL org.opencontainers.image.ccx_version=${CCX_VERSION}
 LABEL org.opencontainers.image.playwright_version=${PLAYWRIGHT_VERSION}
 
@@ -156,6 +154,13 @@ RUN --mount=type=cache,target=/home/deva/.npm,uid=${DEVA_UID},gid=${DEVA_GID},sh
     ls "$PLAYWRIGHT_BROWSERS_PATH" && \
     test -d "$(find "$PLAYWRIGHT_BROWSERS_PATH" -maxdepth 1 -type d -name 'chromium_headless_shell-*' -print -quit)" && \
     npm cache clean --force
+
+# agy, as in the main Dockerfile: `make build-rust-image` starts from the core
+# image, which has no agents, so the stage has to run here too.
+ARG AGY_VERSION=1.5.13
+LABEL org.opencontainers.image.agy_version=${AGY_VERSION}
+
+RUN DEVA_TOOLING_STAGE=agy bash /tmp/install-agent-tooling.sh
 
 # cctrace moves fast: own ARG + layer, declared last among the tool layers
 # so a pin bump rebuilds only this, not npm tooling or playwright above.

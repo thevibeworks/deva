@@ -398,6 +398,15 @@ install_agy() {
     ensure_safe_cwd
     mkdir -p "$DEVA_HOME/.local/bin"
 
+    # The rust image runs this on a base that may ship agy already; a second
+    # copy of the same version would be 90 MB of layer for nothing.
+    local link="$DEVA_HOME/.local/bin/agy"
+    if [ "$(readlink "$link" 2>/dev/null)" = "$DEVA_HOME/.local/share/agy/${AGY_VERSION}/agy" ] \
+        && [ "$("$link" --version 2>/dev/null)" = "$AGY_VERSION" ]; then
+        log "agy ${AGY_VERSION} already installed"
+        return 0
+    fi
+
     log "Installing Antigravity CLI (agy) pinned to ${AGY_VERSION}"
     local arch
     case "$(uname -m)" in
