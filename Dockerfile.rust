@@ -155,6 +155,13 @@ RUN --mount=type=cache,target=/home/deva/.npm,uid=${DEVA_UID},gid=${DEVA_GID},sh
     test -d "$(find "$PLAYWRIGHT_BROWSERS_PATH" -maxdepth 1 -type d -name 'chromium_headless_shell-*' -print -quit)" && \
     npm cache clean --force
 
+# agy, as in the main Dockerfile: `make build-rust-image` starts from the core
+# image, which has no agents, so the stage has to run here too.
+ARG AGY_VERSION=1.5.13
+LABEL org.opencontainers.image.agy_version=${AGY_VERSION}
+
+RUN DEVA_TOOLING_STAGE=agy bash /tmp/install-agent-tooling.sh
+
 # cctrace moves fast: own ARG + layer, declared last among the tool layers
 # so a pin bump rebuilds only this, not npm tooling or playwright above.
 ARG CCTRACE_VERSION=0.16.0
