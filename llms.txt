@@ -35,7 +35,7 @@ deva.sh grok
 deva.sh kimi
 deva.sh opencode
 deva.sh pi
-deva.sh dsh
+deva.sh dsh headless "run the tests"
 deva.sh cursor
 deva.sh claude -p cloak # stealth-browser image (CloakBrowser, headed Xvfb)
 deva.sh claude --debug --dry-run   # inspect the docker run before trusting it

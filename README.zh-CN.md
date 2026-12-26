@@ -41,7 +41,7 @@ deva.sh grok
 deva.sh kimi
 deva.sh opencode
 deva.sh pi
-deva.sh dsh
+deva.sh dsh headless "run the tests"
 deva.sh cursor
 
 deva.sh claude --rm      # 一次性容器，用完即扔

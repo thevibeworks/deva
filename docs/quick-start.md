@@ -83,7 +83,7 @@ deva.sh grok
 deva.sh kimi
 deva.sh opencode
 deva.sh pi
-deva.sh dsh
+deva.sh dsh headless "run the tests"
 deva.sh cursor
 ```
 
@@ -157,7 +157,7 @@ api-key mode mounts nothing):
 
 ```bash
 export DEEPSEEK_API_KEY=sk-...
-deva.sh dsh --auth-with api-key
+deva.sh dsh --auth-with api-key -- headless "run the tests"
 ```
 
 cursor with an API key (oauth default logs in inside the container —
