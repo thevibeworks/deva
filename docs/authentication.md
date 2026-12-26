@@ -514,6 +514,17 @@ persists lives there: `.credentials.yaml`, `settings.yaml`, `profiles/`
 There is no login flow — either let dsh prompt for and store the key on
 first run, or drop it into `.credentials.yaml` yourself.
 
+dsh has no default mode: bare `deva.sh dsh` exits with `--profile <name>
+is required`. Two profiles ship with it:
+
+```bash
+deva.sh dsh headless "run the tests"      # one task, print the result, exit
+deva.sh dsh --host-net -- web --no-open   # web UI
+```
+
+`web` listens on the container's loopback only, so it needs `--host-net`.
+Open the URL it prints: the token in it is the login.
+
 dsh's own sandbox/approval subsystem defaults to workspace-write + ask;
 deva sets `DSH_PERMISSION_MODE=danger-full-access` so unattended runs
 never stall — the container is the sandbox. That env is the only switch
@@ -537,7 +548,7 @@ mounted credentials. No blank overlay is needed (reverse of pi).
 
 ```bash
 export DEEPSEEK_API_KEY=sk-...
-deva.sh dsh --auth-with api-key
+deva.sh dsh --auth-with api-key -- headless "run the tests"
 ```
 
 Held back on purpose: dsh's plugin/marketplace surface is in flux
