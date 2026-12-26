@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.21.0] - 2026-12-26
+
 ### Added
 - **agy (Google's Antigravity CLI) in the image (#574).** Pinned as
   `AGY_VERSION` on its own layer and tracked by `make versions-pin` and
@@ -20,15 +22,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   without it. Image only: there is no `deva.sh agy` yet.
 
 ### Changed
-- **Agent CLI pins refreshed.** `deva:latest` (v0.20.0) ships Claude Code
-  2.1.302, which cannot run Fable 5.2 (needs 2.1.321) and predates the
-  permission and sandbox security fixes in 2.1.323. Now 2.1.323. Also
-  Codex 0.168.0, Gemini CLI 0.68.0, Grok CLI 1.0.77, Kimi Code 2.6.1,
-  opencode 1.19.5, pi 1.5.2, dsh 0.2.2-rc.1, cursor 2026.11.11-b912975,
-  Go 1.27.4, Playwright 1.65.0, CloakBrowser wrapper 0.6.5, Kimi
-  WebBridge v2.0.36. Nightly has built these upstream versions green.
+- **Agent CLI pins refreshed.** v0.20.0 shipped Claude Code 2.1.302,
+  which predates Fable 5.2 (2.1.321), the permission and sandbox security
+  fixes in 2.1.323, and Opus 5.6 and Sonnet 5.6 (2.1.354). Now 2.1.358.
+  Also Codex 0.180.0, Gemini CLI 0.74.1, Grok CLI 1.0.116, Kimi Code
+  2.11.0, opencode 1.19.6, pi 1.12.0, dsh 0.3.0-rc.4, cursor
+  2026.12.23-045d656, agy 1.6.4, cctrace 0.55.1, ccx v0.19.0, Go 1.27.5,
+  delta 0.25.0, Playwright 1.66.1, CloakBrowser wrapper 0.6.5, Kimi
+  WebBridge v2.1.0.
 - **CloakBrowser held below 0.7.0.** From 0.7.0 its installer refuses to
   run without a license key, which would fail the cloak image build.
+
+### Fixed
+- **The documented dsh command works.** Bare `deva.sh dsh` has always
+  exited with `--profile <name> is required`, because dsh has no default
+  mode. The docs now show `headless` and `web`.
 
 ## [0.20.0] - 2026-10-17
 
