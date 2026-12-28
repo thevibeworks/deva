@@ -4491,7 +4491,7 @@ _step "agent_prepare"
         fi
 
         _rw_trace_input=""
-        [ "${DEVA_TRACE_ACTIVE:-false}" = true ] && _rw_trace_input="trace"
+        [ "${DEVA_TRACE_ACTIVE:-false}" = true ] && _rw_trace_input="trace${DEVA_TRACE_STORE_HOST:+:${DEVA_TRACE_STORE_HOST}}"
         _rw_shape=$(compute_shape_hash "$(docker_image_ref)" "$_rw_vol_input" "${_rw_cfg_input}${_rw_trace_input:+|${_rw_trace_input}}")
 
         _rw_name=$(build_container_name \

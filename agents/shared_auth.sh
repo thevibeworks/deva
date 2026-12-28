@@ -291,6 +291,9 @@ mount_trace_store() {
         return 0
     fi
     DOCKER_ARGS+=("-v" "${host_dir}:${ctr_dir}")
+    # Part of the container's identity: a persistent container with another
+    # store, or from before this mount existed, must not be reattached.
+    DEVA_TRACE_STORE_HOST="$host_dir"
 }
 
 setup_trace_ui_port() {

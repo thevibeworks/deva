@@ -299,3 +299,17 @@ if [[ "$(count_target "$store" "$own_out")" -ne 1 ]] ||
     echo "$own_out" >&2
     exit 1
 fi
+# A persistent container keeps the mounts it was created with, so another
+# store has to mean another container.
+name_of() { sed -n 's/^Container name: //p' <<<"$1"; }
+store_a="$(CCTRACE_DATA_DIR="$default_root/a" run_default claude --dry-run --trace || true)"
+store_b="$(CCTRACE_DATA_DIR="$default_root/b" run_default claude --dry-run --trace || true)"
+store_a2="$(CCTRACE_DATA_DIR="$default_root/a" run_default claude --dry-run --trace || true)"
+if [[ -z "$(name_of "$store_a")" || "$(name_of "$store_a")" == "$(name_of "$store_b")" ]]; then
+    echo "--trace: two trace stores share the container name '$(name_of "$store_a")'" >&2
+    exit 1
+fi
+if [[ "$(name_of "$store_a")" != "$(name_of "$store_a2")" ]]; then
+    echo "--trace: the same store gives two container names" >&2
+    exit 1
+fi
