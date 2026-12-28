@@ -274,3 +274,42 @@ if [[ "$iso_codex" -ne 0 ]]; then
     echo "$iso_out" >&2
     exit 1
 fi
+
+# ───── trace store ─────
+# cctrace keeps traces in ~/.local/share/cctrace. Unmounted, `--trace --rm`
+# deletes them on exit (#566).
+store=/home/deva/.local/share/cctrace
+for agent in claude codex grok kimi opencode; do
+    trace_out="$(run_default "$agent" --rm --dry-run --trace || true)"
+    if ! grep -F -- "-v $default_root/home/.local/share/cctrace:$store" <<<"$trace_out" >/dev/null; then
+        echo "--trace: $agent does not mount the host's trace store" >&2
+        echo "$trace_out" >&2
+        exit 1
+    fi
+done
+plain_out="$(run_default claude --rm --dry-run || true)"
+if [[ "$(count_target "$store" "$plain_out")" -ne 0 ]]; then
+    echo "trace store mounted without --trace" >&2
+    exit 1
+fi
+own_out="$(run_default claude --rm --dry-run --trace -v "$default_root/mine:$store" || true)"
+if [[ "$(count_target "$store" "$own_out")" -ne 1 ]] ||
+    ! grep -F -- "-v $default_root/mine:$store" <<<"$own_out" >/dev/null; then
+    echo "--trace: the user's own -v at $store did not win" >&2
+    echo "$own_out" >&2
+    exit 1
+fi
+# A persistent container keeps the mounts it was created with, so another
+# store has to mean another container.
+name_of() { sed -n 's/^Container name: //p' <<<"$1"; }
+store_a="$(CCTRACE_DATA_DIR="$default_root/a" run_default claude --dry-run --trace || true)"
+store_b="$(CCTRACE_DATA_DIR="$default_root/b" run_default claude --dry-run --trace || true)"
+store_a2="$(CCTRACE_DATA_DIR="$default_root/a" run_default claude --dry-run --trace || true)"
+if [[ -z "$(name_of "$store_a")" || "$(name_of "$store_a")" == "$(name_of "$store_b")" ]]; then
+    echo "--trace: two trace stores share the container name '$(name_of "$store_a")'" >&2
+    exit 1
+fi
+if [[ "$(name_of "$store_a")" != "$(name_of "$store_a2")" ]]; then
+    echo "--trace: the same store gives two container names" >&2
+    exit 1
+fi

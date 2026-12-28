@@ -278,6 +278,24 @@ _trace_resolve_ui_url() {
     printf '%s' "${DEVA_TRACE_URL:-http://127.0.0.1:${port}}"
 }
 
+# Mount the host's cctrace store, so a traced run outlives its container and
+# `cctrace view` finds it on the host or in the next container. Since 0.41
+# cctrace writes there, no longer to ./.cctrace in the workspace; unmounted,
+# --rm deletes the trace (#566). A user mount at the same target wins.
+mount_trace_store() {
+    local ctr_dir=/home/deva/.local/share/cctrace
+    user_volumes_declares_target "$ctr_dir" && return 0
+    local host_dir="${CCTRACE_DATA_DIR:-$HOME/.local/share/cctrace}"
+    if [ "${DRY_RUN:-false}" != true ] && ! mkdir -p "$host_dir"; then
+        echo "warning: cannot create $host_dir; this trace will be lost with the container" >&2
+        return 0
+    fi
+    DOCKER_ARGS+=("-v" "${host_dir}:${ctr_dir}")
+    # Part of the container's identity: a persistent container with another
+    # store, or from before this mount existed, must not be reattached.
+    DEVA_TRACE_STORE_HOST="$host_dir"
+}
+
 setup_trace_ui_port() {
     if _trace_host_network_args; then
         DEVA_TRACE_UI_URL="$(_trace_resolve_ui_url 9317)"

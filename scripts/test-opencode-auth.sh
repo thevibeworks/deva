@@ -81,14 +81,14 @@ echo "=== opencode oauth: host OPENCODE_API_KEY must not leak ==="
 leak_out="$(OPENCODE_API_KEY=sk-host-leak-9999 run_dry opencode -e OPENCODE_API_KEY --dry-run || true)"
 want_absent "host key filtered in oauth mode" "OPENCODE_API_KEY" "$leak_out"
 
-echo "=== opencode --trace: rejected until cctrace ships a profile ==="
+echo "=== opencode --trace: cctrace wrapping ==="
 trace_out="$(run_dry opencode --trace --dry-run || true)"
-want "trace rejected"          "--trace is not supported for opencode" "$trace_out"
-want "points at cctrace issue" "thevibeworks/cctrace#89"               "$trace_out"
+want "wraps with cctrace opencode" "cctrace opencode --no-open --"      "$trace_out"
+want "DEVA_TRACE=1 injected"       "DEVA_TRACE=1"                       "$trace_out"
 
 echo "=== opencode --trace after -- is passthrough ==="
 trace_pass_out="$(run_dry opencode --dry-run -- --trace || true)"
-want_absent "--trace after -- not absorbed" "--trace is not supported" "$trace_pass_out"
+want_absent "--trace after -- not absorbed" "cctrace"            "$trace_pass_out"
 want "--trace passed to agent"     "opencode --trace"                  "$trace_pass_out"
 
 echo "=== opencode api-key: missing key errors ==="

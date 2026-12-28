@@ -22,11 +22,6 @@ agent_prepare() {
     local use_trace="$TRACE_FLAG_PRESENT"
     remaining_args=("${TRACE_FILTERED_ARGS[@]+"${TRACE_FILTERED_ARGS[@]}"}")
 
-    if [ "$use_trace" = true ]; then
-        auth_error "--trace is not supported for opencode yet" \
-                   "cctrace has no opencode profile (thevibeworks/cctrace#89)"
-    fi
-
     # Container is the sandbox: opencode already allows everything inside the
     # workspace; unlock the interactive asks (outside-workspace access,
     # doom-loop guard, .env reads) that would stall an unattended run.
@@ -35,6 +30,16 @@ agent_prepare() {
     DOCKER_ARGS+=("-e" "OPENCODE_DISABLE_AUTOUPDATE=1")
 
     AGENT_COMMAND+=("${remaining_args[@]+"${remaining_args[@]}"}")
+
+    if [ "$use_trace" = true ]; then
+        # cctrace opencode profile: opencode args go after "--"; always mitm.
+        # DEVA_TRACE=1 installs the MITM CA into the container store (#414).
+        DOCKER_ARGS+=("-e" "DEVA_TRACE=1")
+        DEVA_TRACE_ACTIVE=true
+        mount_trace_store
+        setup_trace_ui_port
+        AGENT_COMMAND=("cctrace" "opencode" "--no-open" "--port" "9317" "--" "${AGENT_COMMAND[@]:1}")
+    fi
 
     setup_opencode_auth "$AUTH_METHOD"
 }

@@ -64,6 +64,7 @@ agent_prepare() {
         # into the container system trust store (#414)
         DOCKER_ARGS+=("-e" "DEVA_TRACE=1")
         DEVA_TRACE_ACTIVE=true
+        mount_trace_store
         setup_trace_ui_port
         AGENT_COMMAND=("cctrace" "--no-open" "--port" "9317" "--")
         if [ "$has_dangerously" = false ]; then
