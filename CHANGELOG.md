@@ -20,6 +20,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   about 40s into a session; against a directory it cannot write it logs
   `skipping update` and the pin holds. An empty `AGY_VERSION` builds
   without it. Image only: there is no `deva.sh agy` yet.
+- **`deva.sh opencode --trace` (#566).** cctrace has had an opencode
+  profile since 0.38; deva still refused the flag.
 
 ### Changed
 - **Agent CLI pins refreshed.** v0.20.0 shipped Claude Code 2.1.302,
@@ -37,6 +39,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The documented dsh command works.** Bare `deva.sh dsh` has always
   exited with `--profile <name> is required`, because dsh has no default
   mode. The docs now show `headless` and `web`.
+- **Traces survive the container (#566).** Since cctrace 0.41 traces go to
+  `~/.local/share/cctrace` and not to `.cctrace/` in the workspace. deva
+  did not mount it, so `--trace --rm` deleted the trace on exit, while the
+  docs said it was kept. Traced runs now mount the host's store; a `-v` of
+  your own at that path still wins.
 
 ## [0.20.0] - 2026-10-17
 

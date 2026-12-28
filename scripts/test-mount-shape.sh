@@ -274,3 +274,28 @@ if [[ "$iso_codex" -ne 0 ]]; then
     echo "$iso_out" >&2
     exit 1
 fi
+
+# ───── trace store ─────
+# cctrace keeps traces in ~/.local/share/cctrace. Unmounted, `--trace --rm`
+# deletes them on exit (#566).
+store=/home/deva/.local/share/cctrace
+for agent in claude codex grok kimi opencode; do
+    trace_out="$(run_default "$agent" --rm --dry-run --trace || true)"
+    if ! grep -F -- "-v $default_root/home/.local/share/cctrace:$store" <<<"$trace_out" >/dev/null; then
+        echo "--trace: $agent does not mount the host's trace store" >&2
+        echo "$trace_out" >&2
+        exit 1
+    fi
+done
+plain_out="$(run_default claude --rm --dry-run || true)"
+if [[ "$(count_target "$store" "$plain_out")" -ne 0 ]]; then
+    echo "trace store mounted without --trace" >&2
+    exit 1
+fi
+own_out="$(run_default claude --rm --dry-run --trace -v "$default_root/mine:$store" || true)"
+if [[ "$(count_target "$store" "$own_out")" -ne 1 ]] ||
+    ! grep -F -- "-v $default_root/mine:$store" <<<"$own_out" >/dev/null; then
+    echo "--trace: the user's own -v at $store did not win" >&2
+    echo "$own_out" >&2
+    exit 1
+fi

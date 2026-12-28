@@ -190,10 +190,9 @@ verbatim and is never intercepted by deva.
 `--trace` wraps the agent with [cctrace](https://github.com/thevibeworks/cctrace),
 which records every API call the agent makes — messages, OAuth, usage/credits,
 MCP — not just the chat endpoint. Everything else on the line goes to the
-agent unchanged. Codex, Grok, and Kimi use cctrace client profiles
-(cctrace >= 0.11) and always run MITM capture. opencode, pi, dsh, and
-cursor have no cctrace profile yet, so `--trace` on those agents is
-rejected (thevibeworks/cctrace#89).
+agent unchanged. Codex, Grok, Kimi, and opencode use cctrace client profiles
+and always run MITM capture. pi, dsh, and cursor have no cctrace profile
+yet, so `--trace` on those agents is rejected.
 
 When tracing is on, the entrypoint installs the cctrace MITM CA into the
 container's system trust store (`update-ca-certificates`) so subprocesses and
@@ -215,10 +214,16 @@ Port publishing is fixed at container create: attaching to a persistent
 container created without `--trace` prints a warning instead — recreate
 it (`deva rm`) or use `--rm` for traced sessions.
 
-Traces land in `.cctrace/` inside your workspace, so they survive the
-container. Each run writes a JSONL log plus a self-contained HTML snapshot you
-can open in a browser on the host. Credentials are redacted before anything
-hits disk.
+Traces land in cctrace's store on the host, `~/.local/share/cctrace`
+(or `CCTRACE_DATA_DIR`), which deva mounts for traced runs, so they survive
+`--rm`. With cctrace on the host, `cctrace view latest` in the same project
+opens the last one, and `cctrace history` lists them all. Credentials are
+redacted before anything hits disk; prompts and replies are not, and a traced
+container can read the traces of your other projects. To keep one apart, mount
+your own directory: `-v ~/traces/acme:/home/deva/.local/share/cctrace`.
+
+deva v0.20.0 and earlier do not mount the store, so there `--trace --rm`
+deletes the trace on exit unless you add that `-v` yourself.
 
 ## Risk Knobs
 
